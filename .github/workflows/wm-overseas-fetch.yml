@@ -33,8 +33,11 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq redis-server
           redis-server --port 6379 --save '' --appendonly no --daemonize yes
+          mkdir -p /tmp/rproxy && cp docker/redis-rest-proxy.mjs /tmp/rproxy/
+          cd /tmp/rproxy && npm init -y >/dev/null 2>&1 && npm install redis@4 --no-audit --no-fund >/dev/null 2>&1
+          cd "$GITHUB_WORKSPACE"
           PORT=8080 SRH_TOKEN=ci-token SRH_CONNECTION_STRING=redis://127.0.0.1:6379 \
-            nohup node docker/redis-rest-proxy.mjs > proxy.log 2>&1 &
+            nohup node /tmp/rproxy/redis-rest-proxy.mjs > proxy.log 2>&1 &
           for i in $(seq 1 20); do
             if curl -sf -X POST http://127.0.0.1:8080 \
               -H 'Authorization: Bearer ci-token' -H 'Content-Type: application/json' \
