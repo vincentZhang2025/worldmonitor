@@ -1,0 +1,71 @@
+name: wm-overseas-fetch
+
+# Fetches the market data this self-hosted install cannot reach (Yahoo returns
+# 403 from the local network), then publishes it as one JSON snapshot on the
+# `wm-data` branch. The local install replays those keys into its own Redis —
+# see scripts/wm-import-snapshot.mjs there. Data only; no secrets are committed.
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wm-overseas-fetch
+  cancel-in-progress: false
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Start throwaway Redis and its REST proxy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq redis-server
+          redis-server --port 6379 --save '' --appendonly no --daemonize yes
+          PORT=8080 SRH_TOKEN=ci-token SRH_CONNECTION_STRING=redis://127.0.0.1:6379 \
+            node docker/redis-rest-proxy.mjs > proxy.log 2>&1 &
+          sleep 3
+          curl -s -X POST http://127.0.0.1:8080 \
+            -H 'Authorization: Bearer ci-token' -H 'Content-Type: application/json' \
+            -d '["PING"]'
+
+      - name: Seed market quotes
+        env:
+          UPSTASH_REDIS_REST_URL: http://127.0.0.1:8080
+          UPSTASH_REDIS_REST_TOKEN: ci-token
+          UPSTASH_ALLOW_INSECURE_HTTP: 'true'
+        run: node scripts/seed-market-quotes.mjs || true
+
+      - name: Seed commodity quotes
+        env:
+          UPSTASH_REDIS_REST_URL: http://127.0.0.1:8080
+          UPSTASH_REDIS_REST_TOKEN: ci-token
+          UPSTASH_ALLOW_INSECURE_HTTP: 'true'
+        run: node scripts/seed-commodity-quotes.mjs || true
+
+      - name: Export snapshot
+        env:
+          WM_LOCAL_REST_URL: http://127.0.0.1:8080
+          WM_LOCAL_REST_TOKEN: ci-token
+        run: node scripts/wm-export-snapshot.mjs
+
+      - name: Publish to wm-data branch
+        run: |
+          git config user.name 'wm-overseas-fetch'
+          git config user.email 'actions@users.noreply.github.com'
+          git checkout -B wm-data
+          git add data/wm-market-snapshot.json
+          git diff --cached --quiet && { echo 'no change'; exit 0; }
+          git commit -m "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push --force origin wm-data
