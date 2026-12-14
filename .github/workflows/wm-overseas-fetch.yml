@@ -34,8 +34,14 @@ jobs:
           sudo apt-get install -y -qq redis-server
           redis-server --port 6379 --save '' --appendonly no --daemonize yes
           PORT=8080 SRH_TOKEN=ci-token SRH_CONNECTION_STRING=redis://127.0.0.1:6379 \
-            node docker/redis-rest-proxy.mjs > proxy.log 2>&1 &
-          sleep 3
+            nohup node docker/redis-rest-proxy.mjs > proxy.log 2>&1 &
+          for i in $(seq 1 20); do
+            if curl -sf -X POST http://127.0.0.1:8080 \
+              -H 'Authorization: Bearer ci-token' -H 'Content-Type: application/json' \
+              -d '["PING"]' | grep -q PONG; then echo 'proxy up'; break; fi
+            sleep 1
+          done
+          echo '--- proxy.log ---'; cat proxy.log || true
           curl -s -X POST http://127.0.0.1:8080 \
             -H 'Authorization: Bearer ci-token' -H 'Content-Type: application/json' \
             -d '["PING"]'
